@@ -1183,13 +1183,45 @@ describe('再生中にすぐ効かせるもの', () => {
         engine.liveAllNotesOff();   // 鳴っていなければ送らない
         await nativeAudio.idle();
         expect(d.calls).toEqual([
-            { cmd: 'audio_init' },
+            // 音の遅れの設定 (「弾く」画面。覚えていなければ「ふつう」) で開く
+            { cmd: 'audio_init', args: { latency: 'normal' } },
             { cmd: 'audio_live_note', args: { pitch: 60, velocity: 100 } },
             { cmd: 'audio_live_note', args: { pitch: 64, velocity: 96 } },
             { cmd: 'audio_live_note', args: { pitch: 60, velocity: 0 } },
             { cmd: 'audio_live_all_off' },
         ]);
         expect(started).toEqual([]);
+    });
+
+    it('ペダルと試聴の音量は Rust に送る。音の遅れを選び直すと、その長さで開き直す', async () => {
+        const d = desktop();
+        engine.livePedal(true);
+        engine.livePedal(true);     // 変わらなければ送らない
+        engine.setLiveGain(0.5);
+        engine.livePedal(false);
+        await nativeAudio.idle();
+        await engine.setLatencyMode('short');
+        expect(d.calls).toEqual([
+            { cmd: 'audio_init', args: { latency: 'normal' } },
+            { cmd: 'audio_live_pedal', args: { down: true } },
+            { cmd: 'audio_live_gain', args: { gain: 0.5 } },
+            { cmd: 'audio_live_pedal', args: { down: false } },
+            { cmd: 'audio_init', args: { latency: 'short' } },
+        ]);
+        engine.setLiveGain(1);
+    });
+
+    it('鍵盤を直接つなぐ設定を送り、楽器が無くて断られても Web Audio に切り替えない', async () => {
+        const d = desktop();
+        d.state.fail = (cmd) => cmd === 'audio_live_thru';
+        await expect(engine.liveThru({ instrumentId: 'salamander', velocityCurve: 'light', pedalInverted: true })).rejects.toThrow();
+        expect(engine.usesNativeAudio()).toBe(true);
+        d.state.fail = () => false;
+        await expect(engine.liveThru(null)).resolves.toBe(false);
+        expect(d.calls.filter((c) => c.cmd === 'audio_live_thru')).toEqual([
+            { cmd: 'audio_live_thru', args: { config: { instrumentId: 'salamander', velocityCurve: 'light', pedalInverted: true } } },
+            { cmd: 'audio_live_thru', args: { config: null } },
+        ]);
     });
 });
 

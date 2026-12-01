@@ -387,14 +387,26 @@ Rust が OS の MIDI を受けて画面に渡す（`src-tauri/src/midi.rs`）。
   （`web-ui/e2e-desktop/virtual-midi.swift`）、「再検出」で見つかることと、鍵盤 1 回が 1 回だけ届くことを確かめる
 
 受け取った音をどう録るか（ステップ入力・リアルタイム録音）は画面が決め、試聴の音は、画面が Rust の engine に
-頼んで鳴らす（下の「音の再生」。MIDI 入力 → 画面 → `audio_live_note`）。Rust の中で MIDI 入力から engine へ直接は渡していない。
-弾いてから鳴るまでの遅れを詰めたくなったら、楽器の音が入ってから測って決める。
+頼んで鳴らす（下の「音の再生」。MIDI 入力 → 画面 → `audio_live_note`）。
+
+「弾く」画面（`web-ui/src/components/PlayView.tsx`）を開いているあいだだけは、MIDI 鍵盤を **Rust の中で engine へ直接つなぐ**
+（`audio_live_thru`。2026-12-01）。画面との往復と、画面の描き直しの待ちを、鳴るまでの道から外すため。
+
+- 画面が `audio_live_thru` に、鳴らす楽器・強さの効き方・ペダルの向きを渡す。Rust は楽器を先に読んでから受け付ける
+  （素材が無ければ断る。MIDI のスレッドでは素材を読まない）。`null` を渡すと切り、押している音とペダルを離す
+- つないでいるあいだ、`midi_start` の受け口（OS の MIDI スレッド）が、重なりの判定のあとに `AudioState::midi_thru` を呼ぶ。
+  鳴らすのは鍵盤の操作とサステインペダル（CC64）だけ。画面への `midi-message` は、これまでどおり送る
+- 画面は、MIDI 鍵盤の音を自分では鳴らさない（鍵盤を光らせる・録るのに使う）。パソコンのキーと画面の鍵盤の音は、
+  これまでどおり `audio_live_note` で鳴らす
+- 強さの効き方の式は、Rust（`audio.rs` の `VelocityCurve`）と画面（`lib/velocity-curve.ts`）の両方に在る。変えるときは両方を変える
+- ふだんの MIDI 入力（ピアノロール）は、直接つながない（楽器はトラックで変わり、ドラムの合成音もあるので、画面が決める）。
+  サステインペダルは、ふだんの MIDI 入力でも `audio_live_pedal` で音に効かせる（録るノートの長さには反映しない）
 
 ## 音の再生
 
 デスクトップ版では、再生・停止・位置・区間ループ・メトロノーム・録音前のカウント・鍵盤の試聴を、
 Rust の engine (`src-tauri/audio-engine`、crate `bunri-audio`) が cpal で鳴らす。画面とのつなぎは
-`src-tauri/src/audio.rs` (command は `audio_` で始まる 10 個、event は `audio://position`)。
+`src-tauri/src/audio.rs` (command は `audio_` で始まるもの、event は `audio://position`)。
 画面の側の口は `web-ui/src/lib/native-audio.ts` の 1 か所で、呼ぶのは再生エンジン (`lib/engine.ts`) だけ。
 設計・決めたこと・音の決まりは [instrument-engine-design.md](instrument-engine-design.md)
 (「再生を Rust に移して分かったこと」)。
@@ -413,6 +425,12 @@ Rust の engine (`src-tauri/audio-engine`、crate `bunri-audio`) が cpal で鳴
   正しくない引数を黙って直さず、エラーで返す
 
 書き出し (WAV)・録音 (`MediaRecorder`)・音声のデコードは、画面側のまま。
+
+音の遅れ (出力のバッファの長さ) は、「弾く」画面の「音の遅れ: 短い / ふつう / 安定」で選ぶ (128 / 256 / 512 フレーム。既定は「ふつう」)。
+画面は覚えた値を `audio_init` の `latency` で渡し、選び直したときは同じ command で開き直す (再生は一時停止する。
+試聴の音量は開き直しても保つ)。デバイスがその長さを受け付けなければ、デバイスの既定の長さで開く。
+2026-12-01 に、開発機の本物の窓で見積もり (`outputLatencySec`) を測ると、短い 約 5 ms・ふつう 約 8 ms・安定 約 13 ms だった。
+鍵盤の試聴のサステインペダル (`audio_live_pedal`) と音量 (`audio_live_gain`。曲の音には掛けない) も、Rust の transport が持つ。
 
 ## 動きの記録
 

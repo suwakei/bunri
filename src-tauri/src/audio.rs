@@ -186,6 +186,69 @@ pub struct InitResult {
     sample_rate: u32,
     /// 音を作ってから耳に届くまでの遅れの見積もり (秒。バッファの長さ + デバイスの遅れ)
     output_latency_sec: f64,
+    /// 頼んだバッファの長さ (フレーム)。デバイスが受け付けず既定の長さで開いたときは `None`
+    buffer_frames: Option<u32>,
+}
+
+/// 音の遅れの設定 (画面の「音の遅れ: 短い / ふつう / 安定」)。頼むバッファの長さを決める。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LatencyMode {
+    /// 128 フレーム (48kHz で 2.7 ミリ秒)。機種によっては音が途切れる
+    Short,
+    /// 256 フレーム (5.3 ミリ秒)。既定
+    Normal,
+    /// 512 フレーム (10.7 ミリ秒)。途切れにくい
+    Stable,
+}
+
+impl LatencyMode {
+    fn buffer_frames(self) -> u32 {
+        match self {
+            LatencyMode::Short => 128,
+            LatencyMode::Normal => bunri_audio::output::PREFERRED_BUFFER_FRAMES,
+            LatencyMode::Stable => 512,
+        }
+    }
+}
+
+/// 弾いた強さの効き方 (画面の「軽く弾いても鳴る / ふつう / 強く弾かないと鳴らない」)。
+/// 画面の `web-ui/src/lib/velocity-curve.ts` と同じ式 (`127 × (強さ / 127) ^ 指数`) を使う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VelocityCurve {
+    Light,
+    #[default]
+    Normal,
+    Heavy,
+}
+
+impl VelocityCurve {
+    /// 鍵盤の強さ (1〜127) を、鳴らす強さ (1〜127) にする。
+    pub fn apply(self, velocity: u8) -> u8 {
+        let exponent = match self {
+            VelocityCurve::Light => 0.6,
+            VelocityCurve::Normal => return velocity.min(127),
+            VelocityCurve::Heavy => 1.6,
+        };
+        let v = f64::from(velocity.clamp(1, 127)) / 127.0;
+        (127.0 * v.powf(exponent)).round().clamp(1.0, 127.0) as u8
+    }
+}
+
+/// MIDI 鍵盤を、画面を通さずに音のエンジンへつなぐときの設定 ([`audio_live_thru`])。
+///
+/// 「弾く」画面を開いているあいだだけ使う。鍵盤の音を画面 (WebView) との往復を待たずに鳴らすため。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThruConfig {
+    /// 鳴らす楽器 (台帳の ID。導入済みのもの)。無ければ仮の音
+    pub instrument_id: Option<String>,
+    #[serde(default)]
+    pub velocity_curve: VelocityCurve,
+    /// ペダルの向きを逆にする (踏むと 0 を送ってくる機種)
+    #[serde(default)]
+    pub pedal_inverted: bool,
 }
 
 /// [`audio_clip_put`] の結果。
@@ -490,6 +553,10 @@ impl ClipStore {
 trait OutputPort: Send {
     /// 音を作ってから耳に届くまでの遅れの見積もり (秒)
     fn latency_sec(&self) -> f64;
+    /// 頼んだバッファの長さ (フレーム)。既定の長さで開いたときは `None`
+    fn buffer_frames(&self) -> Option<u32> {
+        None
+    }
     /// 出力が使えなくなったか (デバイスが外れたなど) を答える関数
     fn broken(&self) -> Broken;
 }
@@ -499,22 +566,30 @@ impl OutputPort for bunri_audio::Output {
         bunri_audio::Output::latency_sec(self)
     }
 
+    fn buffer_frames(&self) -> Option<u32> {
+        self.requested_buffer_frames()
+    }
+
     fn broken(&self) -> Broken {
         let health = self.health();
         Arc::new(move || health.is_broken())
     }
 }
 
-/// 出力を開く関数。開いた出力と、そこへ指示を渡す口を返す。引数は「音を出さないか」。
-type Opener = Box<dyn Fn(bool) -> Result<(Box<dyn OutputPort>, Controller), String> + Send + Sync>;
+/// 出力を開く関数。開いた出力と、そこへ指示を渡す口を返す。引数は「音を出さないか」と、頼むバッファの長さ。
+type Opener =
+    Box<dyn Fn(bool, u32) -> Result<(Box<dyn OutputPort>, Controller), String> + Send + Sync>;
 
 /// 既定の出力デバイスを開き、音声スレッドを始める。`silent` なら、作った音に 0 を掛けてから渡す。
-fn open_default_device(silent: bool) -> Result<(Box<dyn OutputPort>, Controller), String> {
+fn open_default_device(
+    silent: bool,
+    buffer_frames: u32,
+) -> Result<(Box<dyn OutputPort>, Controller), String> {
     let device = OutputDevice::open_default().map_err(|e| e.to_string())?;
     let (controller, mut transport) =
         bunri_audio::transport(device.sample_rate()).map_err(|e| e.to_string())?;
     let output = device
-        .start(move |left, right| {
+        .start_with_buffer(buffer_frames, move |left, right| {
             transport.process(left, right);
             if silent {
                 left.fill(0.0);
@@ -580,6 +655,12 @@ struct Inner {
     /// sidecar と共通のデータ置き場。外から SFZ の任意のパスは受け取らない。
     data_dir: Option<PathBuf>,
     live_selection: Mutex<LiveSelection>,
+    /// 頼むバッファの長さ (フレーム。音の遅れの設定)
+    buffer_frames: Mutex<u32>,
+    /// 鍵盤の試聴の音量 (倍率)。出力を開き直したときに渡し直す
+    live_gain: Mutex<f32>,
+    /// MIDI 鍵盤を直接エンジンへつなぐ設定。つないでいなければ `None`
+    thru: Mutex<Option<ThruConfig>>,
 }
 
 /// 試聴の楽器。曲のトラックごとの楽器とは独立して持つ。
@@ -625,6 +706,9 @@ impl AudioState {
             silent: output_silent(),
             data_dir,
             live_selection: Mutex::new(LiveSelection::default()),
+            buffer_frames: Mutex::new(LatencyMode::Normal.buffer_frames()),
+            live_gain: Mutex::new(1.0),
+            thru: Mutex::new(None),
         });
         // スレッドは Inner を弱く持つ (終了のとき、こちらが先に片付けられるように)
         let weak = Arc::downgrade(&inner);
@@ -655,6 +739,12 @@ impl AudioState {
     /// 鍵盤の試聴で押している音を離す (操作する画面が無くなったあとも鳴り続けないように)。
     pub fn window_destroyed(&self, label: &str, is_main: bool) {
         self.inner.window_destroyed(label, is_main);
+    }
+
+    /// MIDI 鍵盤から届いたメッセージを、直接エンジンへつないでいれば鳴らす。鳴らした (鍵盤の操作か
+    /// ペダルだった) ら `true`。OS の MIDI スレッドから呼ばれる。
+    pub fn midi_thru(&self, message: &[u8]) -> bool {
+        self.inner.midi_thru(message)
     }
 
     /// 音声スレッドと、位置を送るスレッドを止める。アプリを終えるときに呼ぶ。
@@ -714,7 +804,12 @@ impl Inner {
 
     /// 出力を開く。前に渡された曲が在れば、新しい出力へ渡し直す。
     fn open(&self) -> Result<Session, String> {
-        let (output, mut controller) = (self.opener)(self.silent)?;
+        let frames = *lock(&self.buffer_frames);
+        let (output, mut controller) = (self.opener)(self.silent, frames)?;
+        let gain = *lock(&self.live_gain);
+        if gain != 1.0 {
+            controller.set_live_gain(gain).map_err(|e| e.to_string())?;
+        }
         let selection = lock(&self.live_selection).clone();
         if let Some(path) = selection.sfz.as_ref() {
             let sampler = load_live_sampler(path, controller.sample_rate())
@@ -984,13 +1079,91 @@ impl Inner {
             .map_err(|e| e.to_string())
     }
 
-    fn init(&self) -> Result<InitResult, String> {
+    fn init(&self, latency: Option<LatencyMode>) -> Result<InitResult, String> {
+        if let Some(mode) = latency {
+            let frames = mode.buffer_frames();
+            let changed = std::mem::replace(&mut *lock(&self.buffer_frames), frames) != frames;
+            if changed {
+                // 次に開くときに、新しい長さで開く (同じデバイスを 2 つ開いたままにしないよう、先に閉じる)
+                *lock(&self.session) = None;
+            }
+        }
         self.with_session(|session| {
             Ok(InitResult {
                 sample_rate: session.controller.sample_rate(),
                 output_latency_sec: session.output.latency_sec(),
+                buffer_frames: session.output.buffer_frames(),
             })
         })
+    }
+
+    fn live_pedal(&self, down: bool) -> Result<(), String> {
+        self.if_session(|session| {
+            session
+                .controller
+                .live_pedal(down)
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn set_live_gain(&self, gain: f32) -> Result<(), String> {
+        if !gain.is_finite() || !(0.0..=4.0).contains(&gain) {
+            return Err(format!("試聴の音量 {gain} は使えません"));
+        }
+        *lock(&self.live_gain) = gain;
+        self.if_session(|session| {
+            session
+                .controller
+                .set_live_gain(gain)
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// MIDI 鍵盤を直接エンジンへつなぐ (`Some`)・切る (`None`)。楽器は先に読んでおく
+    /// (鍵盤を弾いたときに、MIDI のスレッドで素材を読まないため)。切るときは、押している音を離す。
+    fn set_thru(&self, config: Option<ThruConfig>) -> Result<(), String> {
+        match config {
+            Some(config) => {
+                if let Some(id) = config.instrument_id.as_deref() {
+                    if !self.prepare_live(Some(id), false)?.installed {
+                        return Err(crate::instruments::missing_message(id));
+                    }
+                }
+                *lock(&self.thru) = Some(config);
+                Ok(())
+            }
+            None => {
+                if lock(&self.thru).take().is_some() {
+                    self.if_session(|session| {
+                        session
+                            .controller
+                            .live_pedal(false)
+                            .map_err(|e| e.to_string())?;
+                        session.controller.live_all_off().map_err(|e| e.to_string())
+                    })?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn midi_thru(&self, message: &[u8]) -> bool {
+        let Some(config) = lock(&self.thru).clone() else {
+            return false;
+        };
+        let Some(action) = ThruAction::parse(message, &config) else {
+            return false;
+        };
+        let result = match action {
+            ThruAction::Note { pitch, velocity } => {
+                self.live_note(pitch, velocity, None, config.instrument_id.as_deref())
+            }
+            ThruAction::Pedal(down) => self.live_pedal(down),
+        };
+        if let Err(e) = result {
+            eprintln!("[audio] 鍵盤の音を鳴らせません: {e}");
+        }
+        true
     }
 
     fn set_song(&self, payload: SongPayload) -> Result<(), String> {
@@ -1086,6 +1259,40 @@ impl Inner {
     fn kick(&self) {
         lock(&self.watch.state).kicked = true;
         self.watch.wake.notify_all();
+    }
+}
+
+/// 直接つないだ鍵盤のメッセージを、エンジンへの指示にしたもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThruAction {
+    /// 押す (`velocity` > 0)・離す (0)。強さは効き方を通したあとの値
+    Note { pitch: u8, velocity: u8 },
+    /// サステインペダル (踏んでいるか。向きの設定を通したあと)
+    Pedal(bool),
+}
+
+impl ThruAction {
+    /// 鍵盤の操作とサステインペダル (CC64) だけを読む。ほかは `None`。
+    /// 強さ 0 の note-on は離す (画面の `web-ui/src/lib/midi-input.ts` と同じ)。
+    fn parse(message: &[u8], config: &ThruConfig) -> Option<Self> {
+        let [status, data1, data2] = *message else {
+            return None;
+        };
+        if data1 > 127 || data2 > 127 {
+            return None;
+        }
+        match status & 0xf0 {
+            0x90 if data2 > 0 => Some(ThruAction::Note {
+                pitch: data1,
+                velocity: config.velocity_curve.apply(data2),
+            }),
+            0x80 | 0x90 => Some(ThruAction::Note {
+                pitch: data1,
+                velocity: 0,
+            }),
+            0xb0 if data1 == 64 => Some(ThruAction::Pedal((data2 >= 64) != config.pedal_inverted)),
+            _ => None,
+        }
     }
 }
 
@@ -1281,9 +1488,15 @@ async fn blocking<T: Send + 'static>(
 
 /// 出力デバイスを開き、音声スレッドを始める (済みなら何もしない)。
 #[tauri::command]
-pub async fn audio_init(state: State<'_, AudioState>) -> Result<InitResult, String> {
+///
+/// `latency` (音の遅れの設定) を付けたら、その長さのバッファで開く。開いていて長さが違えば、開き直す
+/// (鳴っている曲は止まる。画面は、再生していないときに呼ぶ)。
+pub async fn audio_init(
+    state: State<'_, AudioState>,
+    latency: Option<LatencyMode>,
+) -> Result<InitResult, String> {
     let inner = Arc::clone(&state.inner);
-    blocking(move || inner.init()).await
+    blocking(move || inner.init(latency)).await
 }
 
 /// ダウンロード済みのピアノを、再生と試聴に反映する。
@@ -1484,6 +1697,31 @@ pub async fn audio_live_note(
     blocking(move || inner.live_note(pitch, velocity, drum, instrument_id.as_deref())).await
 }
 
+/// 鍵盤の試聴のサステインペダル。踏んでいるあいだに離した鍵は、ペダルを離すまで鳴り続ける。
+#[tauri::command(async)]
+pub fn audio_live_pedal(state: State<'_, AudioState>, down: bool) -> Result<(), String> {
+    state.inner.live_pedal(down)
+}
+
+/// 鍵盤の試聴の音量 (倍率。0〜4)。曲の音には効かない。
+#[tauri::command(async)]
+pub fn audio_live_gain(state: State<'_, AudioState>, gain: f64) -> Result<(), String> {
+    state.inner.set_live_gain(gain as f32)
+}
+
+/// MIDI 鍵盤を、画面を通さずに音のエンジンへつなぐ (`config`)・切る (`null`)。
+///
+/// つないでいるあいだ、鍵盤の操作とペダルは MIDI のスレッドから直接鳴らす。画面へのイベント
+/// (`midi-message`) は、これまでどおり送る (画面は、光らせる・録るのに使い、自分では鳴らさない)。
+#[tauri::command]
+pub async fn audio_live_thru(
+    state: State<'_, AudioState>,
+    config: Option<ThruConfig>,
+) -> Result<(), String> {
+    let inner = Arc::clone(&state.inner);
+    blocking(move || inner.set_thru(config)).await
+}
+
 /// 鍵盤の試聴で押している音を、すべて離す。
 #[tauri::command(async)]
 pub fn audio_live_all_off(state: State<'_, AudioState>) -> Result<(), String> {
@@ -1496,6 +1734,68 @@ pub fn audio_live_all_off(state: State<'_, AudioState>) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn 強さの効き方は画面と同じ式で1から127に収まる() {
+        // 画面の velocity-curve.ts のテストと同じ値
+        assert_eq!(VelocityCurve::Normal.apply(64), 64);
+        assert_eq!(VelocityCurve::Light.apply(32), 56);
+        assert_eq!(VelocityCurve::Light.apply(64), 84);
+        assert_eq!(VelocityCurve::Heavy.apply(64), 42);
+        assert_eq!(VelocityCurve::Heavy.apply(1), 1);
+        for curve in [
+            VelocityCurve::Light,
+            VelocityCurve::Normal,
+            VelocityCurve::Heavy,
+        ] {
+            assert_eq!(curve.apply(127), 127);
+            assert!((1..=127).all(|v| (1..=127).contains(&curve.apply(v))));
+        }
+    }
+
+    #[test]
+    fn 直接つなぐときは鍵盤の操作とペダルだけを読む() {
+        let config = ThruConfig {
+            instrument_id: None,
+            velocity_curve: VelocityCurve::Normal,
+            pedal_inverted: false,
+        };
+        let parse = |m: &[u8]| ThruAction::parse(m, &config);
+        assert_eq!(
+            parse(&[0x91, 60, 90]),
+            Some(ThruAction::Note {
+                pitch: 60,
+                velocity: 90
+            })
+        );
+        assert_eq!(
+            parse(&[0x90, 60, 0]),
+            Some(ThruAction::Note {
+                pitch: 60,
+                velocity: 0
+            })
+        );
+        assert_eq!(
+            parse(&[0x80, 60, 40]),
+            Some(ThruAction::Note {
+                pitch: 60,
+                velocity: 0
+            })
+        );
+        assert_eq!(parse(&[0xb0, 64, 127]), Some(ThruAction::Pedal(true)));
+        assert_eq!(parse(&[0xb0, 64, 63]), Some(ThruAction::Pedal(false)));
+        assert_eq!(parse(&[0xb0, 1, 127]), None);
+        assert_eq!(parse(&[0xe0, 0, 64]), None);
+        assert_eq!(parse(&[0x90, 60]), None);
+        let inverted = ThruConfig {
+            pedal_inverted: true,
+            ..config.clone()
+        };
+        assert_eq!(
+            ThruAction::parse(&[0xb0, 64, 0], &inverted),
+            Some(ThruAction::Pedal(true))
+        );
+    }
 
     fn payload(json: serde_json::Value) -> SongPayload {
         serde_json::from_value(json).expect("曲の JSON を読めるはず")
@@ -2666,6 +2966,7 @@ mod tests {
     struct Opened {
         transport: bunri_audio::Transport,
         broken: Arc<AtomicBool>,
+        frames: u32,
     }
 
     /// アプリ (窓の代わりの偽物) と、偽の出力。
@@ -2697,14 +2998,17 @@ mod tests {
                 audio_set_track,
                 audio_set_metronome,
                 audio_live_note,
-                audio_live_all_off
+                audio_live_all_off,
+                audio_live_pedal,
+                audio_live_gain,
+                audio_live_thru
             ])
             .build(mock_context(noop_assets()))
             .expect("テスト用のアプリを作れるはず");
         let next_rate = Arc::new(AtomicU32::new(48_000));
         let opened: Arc<Mutex<Vec<Opened>>> = Arc::default();
         let (rate, list) = (Arc::clone(&next_rate), Arc::clone(&opened));
-        let opener: Opener = Box::new(move |_silent| {
+        let opener: Opener = Box::new(move |_silent, frames| {
             let rate = rate.load(Ordering::Relaxed);
             if rate == 0 {
                 return Err("音声の出力デバイスが見つからない".into());
@@ -2715,6 +3019,7 @@ mod tests {
             lock(&list).push(Opened {
                 transport,
                 broken: Arc::clone(&broken),
+                frames,
             });
             Ok((Box::new(FakeOutput { broken }), controller))
         });
@@ -2815,6 +3120,10 @@ mod tests {
             lock(&self.opened).len()
         }
 
+        fn opened_frames(&self) -> Vec<u32> {
+            lock(&self.opened).iter().map(|o| o.frames).collect()
+        }
+
         fn clip(&self, id: u32) -> Option<Arc<AudioData>> {
             let state = self.window.state::<AudioState>();
             let clip = lock(&state.inner.clips).get(id);
@@ -2863,6 +3172,65 @@ mod tests {
     }
 
     #[test]
+    fn 音の遅れの設定でバッファの長さを選び変えたときだけ開き直す() {
+        let rig = rig();
+        rig.invoke("audio_init", serde_json::json!({})).unwrap();
+        assert_eq!(rig.opened_frames(), [256]);
+        rig.invoke("audio_init", serde_json::json!({ "latency": "normal" }))
+            .unwrap();
+        assert_eq!(rig.opened_frames(), [256]);
+        rig.invoke("audio_init", serde_json::json!({ "latency": "short" }))
+            .unwrap();
+        assert_eq!(rig.opened_frames(), [256, 128]);
+        // 選び直しても、試聴の音量は保つ
+        rig.invoke("audio_live_gain", serde_json::json!({ "gain": 0.5 }))
+            .unwrap();
+        rig.invoke("audio_init", serde_json::json!({ "latency": "stable" }))
+            .unwrap();
+        assert_eq!(rig.opened_frames(), [256, 128, 512]);
+        let state = rig.window.state::<AudioState>();
+        assert_eq!(*lock(&state.inner.live_gain), 0.5);
+        assert!(rig
+            .invoke("audio_init", serde_json::json!({ "latency": "fast" }))
+            .is_err());
+        assert!(rig
+            .invoke("audio_live_gain", serde_json::json!({ "gain": 9 }))
+            .is_err());
+    }
+
+    #[test]
+    fn 直接つないだ鍵盤は効き方とペダルの向きを通して鳴らしつないでいなければ鳴らさない() {
+        let rig = rig();
+        rig.invoke("audio_init", serde_json::json!({})).unwrap();
+        let state = rig.window.state::<AudioState>();
+        // つないでいなければ、何もしない
+        assert!(!state.midi_thru(&[0x90, 69, 100]));
+        rig.invoke(
+            "audio_live_thru",
+            serde_json::json!({ "config": { "instrumentId": null, "velocityCurve": "heavy" } }),
+        )
+        .unwrap();
+        assert!(state.midi_thru(&[0x90, 69, 100]));
+        // ピッチベンドは鳴らさない (画面へ渡すだけ)
+        assert!(!state.midi_thru(&[0xe0, 0, 64]));
+        let sound = rig.process(20);
+        assert!(peak(&sound) > 0.05);
+        // 切ると、押していた音は消える
+        rig.invoke("audio_live_thru", serde_json::json!({ "config": null }))
+            .unwrap();
+        let sound = rig.process(20);
+        assert!(sound[sound.len() - 256..].iter().all(|v| *v == 0.0));
+        assert!(!state.midi_thru(&[0x90, 69, 100]));
+        // 導入していない楽器ではつながない
+        let missing = rig.invoke(
+            "audio_live_thru",
+            serde_json::json!({ "config": { "instrumentId": "no-such-instrument" } }),
+        );
+        assert!(missing.is_err());
+        assert!(!state.midi_thru(&[0x90, 69, 100]));
+    }
+
+    #[test]
     fn 出力を開く前は鳴らす指示だけがデバイスを開く() {
         let rig = rig();
         // 止める・動かすだけの指示は、開いていなければ何もしない
@@ -2892,7 +3260,7 @@ mod tests {
         let init = rig.invoke("audio_init", serde_json::json!({})).unwrap();
         assert_eq!(
             init,
-            serde_json::json!({ "sampleRate": 48_000, "outputLatencySec": 0.0125 })
+            serde_json::json!({ "sampleRate": 48_000, "outputLatencySec": 0.0125, "bufferFrames": null })
         );
         assert_eq!(
             rig.invoke("audio_init", serde_json::json!({})).unwrap(),

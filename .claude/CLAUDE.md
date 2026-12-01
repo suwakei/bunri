@@ -147,6 +147,7 @@ Python のコードはすべて `backend/` に在る（フラットな構成の�
 | `web-ui/src/lib/clip.ts` / `waveform.ts` | クリップの鳴らす範囲とフェード（縮める・分割・フェード。音声は書き換えない）と、クリップに描く波形。再生・区間ループ・書き出し・練習画面の速度・タイムライン・アシスタントのツールが、同じ計算を使う |
 | `web-ui/src/lib/drums.ts` / `drum-sound.ts` | ドラムの決まり（種類 → 高さの対応 `DRUM_ROWS`、ドラムのトラックの見分け方、差分の比べ方 `diffModeOf`）と、ドラムの簡単な合成音（`playDrum`。再生・区間ループ・書き出し・試聴が同じ関数を使う）。デスクトップ版の再生で鳴らす同じ音は `src-tauri/audio-engine/src/drum.rs`（変えるときは両方を一緒に変え、`node scripts/webaudio-reference.mjs` で基準の WAV を作り直す） |
 | `web-ui/src/lib/snap.ts` / `pitch-hints.ts` | ピアノロールの刻み（4 分〜32 分・三連）とスウィングの計算（画面は `components/SnapBar.tsx`）と、キーの音・コードの音の色づけ（カルテのキーとコード。コードの表は `backend/music_theory.py` とテストで突き合わせる。画面は `components/PitchHintBar.tsx`） |
+| `web-ui/src/components/PlayView.tsx` / `lib/play-mode.ts` | 「弾く」画面（電子キーボードとして弾く。ヘッダーの「弾く」・⌘K）と、その開閉・覚える設定。パソコンのキーの割り当ては `lib/pc-keyboard.ts`、強さの効き方は `lib/velocity-curve.ts`（Rust の `audio.rs` と同じ式）、鍵盤の数は `lib/keyboard-range.ts`、録ったフレーズを新しいトラック「演奏 N」にするのは `lib/play-take.ts`。デスクトップ版では、開いているあいだ MIDI 鍵盤を Rust の engine へ直接つなぐ（`audio_live_thru`。docs/desktop-architecture.md「MIDI キーボードの入力」） |
 | `web-ui/src/lib/activity.ts` | 動きの記録（いま何が起きたか）。操作・ステータスバーの文・API の呼び出しは自動で残る。入力欄に打っている途中の文字・API キー・トークンは載せない |
 | `web-ui/src/lib/notice.ts` | 知らせ（失敗と「いまはできない理由」を、画面に浮かせて出す）。ストアの `setStatus(文, 'error' \| 'hint')` が呼ぶ。押せない部品を押したときの理由（`blockedBy` / `blockedReason`）も。表示は `components/NoticeToast.tsx`（`main.tsx` に 1 つ） |
 | `scripts/prepare-desktop.mjs` | デスクトップ版に同梱するもの（`uv` のバイナリと `backend/`）を用意する。`npm run tauri dev` / `build` の前に自動で走る |

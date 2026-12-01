@@ -295,3 +295,32 @@ export function readPitchHintPrefs(): PitchHintPrefs {
 export function writePitchHintPref(kind: PitchHintKind, on: boolean): void {
     writeStored(PITCH_HINT_STORAGE[kind], on ? '1' : '0');
 }
+
+/**
+ * 押している音の高さから、和音の名前を引く（「弾く」画面の手がかり）。`CHORD_INTERVALS` の表で分かるときだけ返す。
+ *
+ * 高さはオクターブを無視して比べる（C3 と C4 は同じ C）。いちばん低い音をルートとして先に調べ、合わなければ
+ * ほかの音をルートとして調べる。ルートでない音がいちばん低いときは、転回形として `C/E` のように書く。
+ * 音の種類が 3 つ未満のとき、表に無い組み合わせのときは null。
+ *
+ * @param pitches - 押している音の MIDI ノート番号
+ * @returns 和音の名前（`Am7`、`C/E` など）。分からなければ null
+ */
+export function chordNameOf(pitches: readonly number[]): string | null {
+    const valid = pitches.filter((p) => Number.isInteger(p) && p >= 0 && p <= 127);
+    if (valid.length === 0) return null;
+    const classes = [...new Set(valid.map((p) => p % 12))];
+    if (classes.length < 3) return null;
+    const bass = Math.min(...valid) % 12;
+    const roots = [bass, ...classes.filter((c) => c !== bass)];
+    const target = maskOf(classes);
+    for (const root of roots) {
+        for (const [quality, intervals] of Object.entries(CHORD_INTERVALS)) {
+            if (intervals.length !== classes.length) continue;
+            if (maskOf(intervals.map((i) => (root + i) % 12)) !== target) continue;
+            const name = PITCH_CLASS_NAMES[root] + CHORD_SUFFIX[quality];
+            return root === bass ? name : `${name}/${PITCH_CLASS_NAMES[bass]}`;
+        }
+    }
+    return null;
+}

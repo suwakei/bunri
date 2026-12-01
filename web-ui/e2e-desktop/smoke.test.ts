@@ -529,6 +529,68 @@ describe('MIDI 入力', () => {
     });
 });
 
+describe('「弾く」画面', () => {
+    /** 記録に、その行が出るまで待つ (音色の素材を作るなど、時間のかかるもの)。 */
+    const waitLong = async (text: string, timeoutMs: number) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!(existsSync(activityLog()) && readFileSync(activityLog(), 'utf8').includes(text))) {
+            if (Date.now() > deadline) throw new Error(`記録に「${text}」が出ませんでした`);
+            await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+    };
+
+    it('音の遅れを選び直すと出力を開き直し、MIDI 鍵盤は音のエンジンへ直接つながる (ふだんの MIDI 入力には渡らない)', async (ctx) => {
+        const port = `bunri-e2e-play-${process.pid}`;
+        // 画面を開く前に鍵盤をつないでおく (開いたときに、つないでいる鍵盤をすべて開く)
+        const keyboard = await startVirtualKeyboard(port);
+        try {
+            await clickControl(app, '弾く');
+            await waitLines('[click] ボタン「弾く」', '[play] 「弾く」画面を開いた');
+
+            // 音の遅れ: 選ぶたびに、その長さのバッファで出力を開き直す (見積もりは記録に残る)
+            for (const label of ['短い', '安定', 'ふつう']) {
+                await setControl(app, '音の遅れ', label);
+                const [line] = await waitLines(`[play] 音の遅れを「${label}」にした`);
+                // この機械での見積もりを、結果に出しておく (出力デバイスで変わる。テストは値を確かめない)
+                console.log(line);
+            }
+
+            // ダウンロードの要らない音色を用意すると、鍵盤を音のエンジンへ直接つなぐ
+            await setControl(app, '音色', '16bitゲーム・ピアノ');
+            const snap = await snapshot(app, '音色を用意する');
+            if (snap.controls.length > 0) await clickControl(app, '音色を用意する');
+            await waitLong('[play] 鍵盤を音のエンジンへ直接つないだ（game-piano）', 120_000);
+
+            if (!keyboard) {
+                ctx.skip('仮想の MIDI ポートを作れない環境です');
+                return;
+            }
+            // 画面を開く直前につないだ鍵盤は、OS の一覧にまだ出ていないことがある。出るまで「再検出」を押す
+            const deadline = Date.now() + 20_000;
+            for (;;) {
+                if (await app.run((name: string) => document.querySelector('.play-midi')?.textContent?.includes(name) ?? false, port)) break;
+                if (Date.now() > deadline) throw new Error('「再検出」を押しても、つないだ鍵盤が出ませんでした');
+                await clickControl(app, 'MIDI 鍵盤を再検出');
+                await new Promise((resolve) => setTimeout(resolve, 500));
+            }
+            await announce(app, 'テスト: 「弾く」画面で、仮想の鍵盤の D4 を弾く');
+            await keyboard.play(62);
+            await waitLines('[agent] テスト: 「弾く」画面で、仮想の鍵盤の D4 を弾く', `[midi-in] ${port}: note-on ch1 62(D4) vel 100`);
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            const lines = readFileSync(activityLog(), 'utf8').split('\n');
+            const after = lines.slice(lines.findIndex((l) => l.includes('[agent] テスト: 「弾く」画面で')));
+            // ふだんの MIDI 入力 (画面で鳴らして、1 音ずつ記録する経路) には渡っていない
+            expect(after.filter((l) => l.includes('[midi] 押した D4'))).toHaveLength(0);
+
+            await pressKey(app, 'Escape');
+            await waitLines('[play] 「弾く」画面を閉じた（1 音弾いた）');
+        } finally {
+            keyboard?.close();
+            if ((await snapshot(app, 'MIDI 入力を止める')).controls.length > 0) await clickControl(app, 'MIDI 入力を止める');
+        }
+    });
+});
+
 describe('CSP とフォント', () => {
     it('起動から今まで、CSP の違反も捕まえられなかった例外も無い', async () => {
         const { csp, errors } = await record();

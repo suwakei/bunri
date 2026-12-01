@@ -12,7 +12,8 @@
  * トラックの `gainNode` / `panNode` も、どちらのときも今の値を持たせておく（途中で Web Audio に切り替わっても、そのまま鳴らせる）。
  */
 import { apiFetch, isDesktop } from './api';
-import { nativeAudio, type NativePlayback, type PlayRequest } from './native-audio';
+import { nativeAudio, type LiveThruConfig, type NativePlayback, type PlayRequest } from './native-audio';
+import type { LatencyMode } from './play-mode';
 import { rememberSource } from './audio-sources';
 import { audioStartOf, clipPortion, fadeEnvelope, playLength } from './clip';
 import { playDrum } from './drum-sound';
@@ -283,6 +284,14 @@ class AudioEngine {
     private nativeHeld: Map<number, LiveNoteHandle & { velocity: number }> = new Map();
     private nextLiveVoice = 1;
     private liveInstrumentId: string | undefined;
+    /** サステインペダルを踏んでいるか（Web Audio で鳴らすとき。Rust は自分で持つ） */
+    private liveSustain = false;
+    /** ペダルを踏んでいるあいだに離した鍵（Web Audio。ペダルを離したときに止める） */
+    private liveSustained = new Set<number>();
+    /** 鍵盤の試聴の音量（倍率） */
+    private liveGainValue = 1;
+    /** 鍵盤の試聴を通す音量の部品（Web Audio。最初に使うときに作る） */
+    private liveGainNode: GainNode | null = null;
     /** 素材が足りないときの知らせ。画面の状態管理が受け取る。 */
     onInstrumentUnavailable: ((message: string) => void) | null = null;
 
@@ -1213,9 +1222,11 @@ class AudioEngine {
      * @param options.drums - ドラムのトラックに向けて弾いているか。true で、ドラムの行の高さは、種類ごとの音を
      *   1 回鳴らす（再生と同じ音。打った瞬間の音なので、`liveNoteOff` を待たずに鳴り終わる）。ほかの高さは、これまでどおり
      */
-    liveNoteOn(pitch: number, velocity = DEFAULT_VELOCITY, options: { drums?: boolean; trackId?: number | null } = {}): LiveNoteHandle {
+    liveNoteOn(pitch: number, velocity = DEFAULT_VELOCITY, options: { drums?: boolean; trackId?: number | null; instrumentId?: string | null } = {}): LiveNoteHandle {
         this.init();
-        const instrumentId = options.trackId != null ? this.getTrack(options.trackId)?.instrumentId : undefined;
+        // 楽器を直接指定したら (「弾く」画面)、トラックの楽器より優先する
+        const instrumentId = options.instrumentId !== undefined ? options.instrumentId ?? undefined
+            : options.trackId != null ? this.getTrack(options.trackId)?.instrumentId : undefined;
         const handle = { voiceId: this.nextLiveVoice++, instrumentId };
         if (this.usesNativeAudio()) {
             if (this.liveInstrumentId !== instrumentId) {
@@ -1236,10 +1247,12 @@ class AudioEngine {
             return handle;
         }
         const ctx = this.ctx!;
-        this.liveNoteOff(pitch);
+        // 同じ高さを弾き直したら、ペダルで残していた音も含めて、前の音をすぐ止める
+        this.liveSustained.delete(pitch);
+        this._releaseLiveVoice(pitch);
         const row = options.drums && !instrumentId ? drumRowOfPitch(pitch) : null;
         if (row) {
-            playDrum(ctx, this.masterGain!, row.voice, ctx.currentTime, noteLevel(velocity));
+            playDrum(ctx, this._liveOut(), row.voice, ctx.currentTime, noteLevel(velocity));
             return handle;
         }
         const osc = ctx.createOscillator();
@@ -1251,10 +1264,20 @@ class AudioEngine {
         gain.gain.setValueAtTime(0, ctx.currentTime);
         gain.gain.linearRampToValueAtTime(level, ctx.currentTime + 0.005);
         osc.connect(gain);
-        gain.connect(this.masterGain!);
+        gain.connect(this._liveOut());
         osc.start();
         this.liveVoices.set(pitch, { osc, gain });
         return handle;
+    }
+
+    /** 鍵盤の試聴を通す先（Web Audio）。音量の部品を、最初に使うときに作る。 */
+    private _liveOut(): AudioNode {
+        if (!this.liveGainNode && this.ctx && this.masterGain) {
+            this.liveGainNode = this.ctx.createGain();
+            this.liveGainNode.gain.value = this.liveGainValue;
+            this.liveGainNode.connect(this.masterGain);
+        }
+        return this.liveGainNode ?? this.masterGain!;
     }
 
     /**
@@ -1269,6 +1292,14 @@ class AudioEngine {
             if (this.usesNativeAudio()) nativeAudio.liveNote(pitch, 0, undefined, held.instrumentId);
             return;
         }
+        if (!this.liveVoices.has(pitch)) return;
+        // ペダルを踏んでいるあいだは、離しても鳴らし続ける (ペダルを離したときに止める)
+        if (this.liveSustain) { this.liveSustained.add(pitch); return; }
+        this._releaseLiveVoice(pitch);
+    }
+
+    /** Web Audio の試聴の音を、ペダルを見ずに止める。 */
+    private _releaseLiveVoice(pitch: number): void {
         const voice = this.liveVoices.get(pitch);
         if (!voice || !this.ctx) return;
         this.liveVoices.delete(pitch);
@@ -1286,7 +1317,70 @@ class AudioEngine {
             this.nativeHeld.clear();
             if (this.usesNativeAudio()) nativeAudio.liveAllOff();
         }
-        for (const pitch of Array.from(this.liveVoices.keys())) this.liveNoteOff(pitch);
+        this.liveSustained.clear();
+        for (const pitch of Array.from(this.liveVoices.keys())) this._releaseLiveVoice(pitch);
+    }
+
+    /**
+     * 鍵盤の試聴のサステインペダル。踏んでいるあいだに離した鍵は、ペダルを離すまで鳴り続ける。
+     * 曲の音には効かない。デスクトップ版は Rust が、ブラウザは Web Audio のここで持つ。
+     * @param down - 踏んでいるか（向きを逆にする設定は、呼ぶ側で通してから渡す）
+     */
+    livePedal(down: boolean): void {
+        if (this.liveSustain === down) return;
+        this.liveSustain = down;
+        if (this.usesNativeAudio()) nativeAudio.livePedal(down);
+        if (down) return;
+        for (const pitch of [...this.liveSustained]) {
+            this.liveSustained.delete(pitch);
+            this._releaseLiveVoice(pitch);
+        }
+    }
+
+    /** いまサステインペダルを踏んでいるか。 */
+    isLivePedalDown(): boolean {
+        return this.liveSustain;
+    }
+
+    /**
+     * 鍵盤の試聴の音量（倍率。0〜4）。曲の音には効かない。「弾く」画面の音量。
+     * @param gain - 倍率（1 が既定）
+     */
+    setLiveGain(gain: number): void {
+        const value = Math.max(0, Math.min(4, Number.isFinite(gain) ? gain : 1));
+        if (value === this.liveGainValue) return;
+        this.liveGainValue = value;
+        if (this.liveGainNode) this.liveGainNode.gain.value = value;
+        if (this.usesNativeAudio()) nativeAudio.liveGain(value);
+    }
+
+    /**
+     * 音の遅れの設定（デスクトップ版。出力を、その長さのバッファで開き直す）。再生は止める。
+     * 開き直したあとの遅れの見積もり（秒）を返す。ブラウザでは何もせず null。
+     */
+    async setLatencyMode(mode: LatencyMode): Promise<number | null> {
+        if (!this.usesNativeAudio()) return null;
+        // 再生位置 (カーソル) は保つ
+        if (this.isPlaying) this.pause();
+        this.liveAllNotesOff();
+        return nativeAudio.setLatency(mode);
+    }
+
+    /** 頼んだバッファの長さ（フレーム。デスクトップ版）。分からなければ null。 */
+    outputBufferFrames(): number | null {
+        return this.usesNativeAudio() ? nativeAudio.bufferFrames() : null;
+    }
+
+    /**
+     * MIDI 鍵盤を、画面を通さずに音のエンジンへつなぐ（デスクトップ版の「弾く」画面）。null で切る。
+     * つないだら true（つないでいるあいだ、MIDI 鍵盤の音を画面で鳴らしてはいけない）。ブラウザでは false。
+     * 楽器を用意できないときは失敗する。
+     */
+    async liveThru(config: LiveThruConfig | null): Promise<boolean> {
+        if (!this.usesNativeAudio()) return false;
+        if (config) this.liveInstrumentId = config.instrumentId ?? undefined;
+        await nativeAudio.liveThru(config);
+        return config !== null;
     }
 
     /**

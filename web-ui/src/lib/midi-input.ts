@@ -42,6 +42,16 @@ export function parseMidiMessage(bytes: ArrayLike<number> | null | undefined): N
     return null;
 }
 
+/**
+ * MIDI メッセージがサステインペダル（コントロールチェンジ 64）なら、踏んでいるか（値が 64 以上）を返す。
+ * それ以外は null。向きを逆にする設定は、呼ぶ側で通す。チャンネルは区別しない。
+ */
+export function parsePedal(bytes: ArrayLike<number> | null | undefined): boolean | null {
+    if (!bytes || bytes.length < 3) return null;
+    if ((bytes[0] & 0xf0) !== 0xb0 || (bytes[1] & 0x7f) !== 64) return null;
+    return (bytes[2] & 0x7f) >= 64;
+}
+
 /** MIDI ノート番号を、音名とオクターブにする（60 → C4）。 */
 export function pitchToNote(pitch: number): { note: string; octave: number } {
     return { note: NOTE_NAMES[((pitch % 12) + 12) % 12], octave: Math.floor(pitch / 12) - 1 };

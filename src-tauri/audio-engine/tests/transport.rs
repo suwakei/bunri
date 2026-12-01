@@ -927,6 +927,72 @@ fn 鍵盤の試聴は再生や停止に左右されない() {
     assert!((hz - 440.0).abs() < 12.0, "{hz:.1}Hz");
 }
 
+#[test]
+fn ペダルを踏んでいるあいだに離した鍵はペダルを離すまで鳴る() {
+    let (mut controller, mut t) = transport(SR).unwrap();
+    controller.live_pedal(true).unwrap();
+    controller.live_note_on(69, 96).unwrap();
+    run(&mut t, 4_800, 256);
+    controller.live_note_off(69).unwrap();
+    // 離しても、ペダルを踏んでいるので鳴り続ける
+    let (l, _) = run(&mut t, 9_600, 256);
+    assert!((peak(&l[2_400..]) - 0.25).abs() < 0.002);
+
+    // 同じ高さを弾き直して離しても、ペダルを踏んでいるあいだは鳴る
+    controller.live_note_on(69, 96).unwrap();
+    controller.live_note_off(69).unwrap();
+    let (l, _) = run(&mut t, 9_600, 256);
+    assert!((peak(&l[2_400..]) - 0.25).abs() < 0.002);
+
+    // ペダルを離すと、50ms で消える
+    controller.live_pedal(false).unwrap();
+    let (l, _) = run(&mut t, 9_600, 256);
+    assert!(l[2_400..].iter().all(|v| *v == 0.0));
+
+    // 踏んでいない鍵は、ふつうに離せば消える
+    controller.live_note_on(72, 96).unwrap();
+    run(&mut t, 4_800, 256);
+    controller.live_note_off(72).unwrap();
+    let (l, _) = run(&mut t, 4_800, 256);
+    assert!(l[2_400..].iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn ペダルで残した音もすべて離すで消える() {
+    let (mut controller, mut t) = transport(SR).unwrap();
+    controller.live_pedal(true).unwrap();
+    controller.live_note_on(60, 96).unwrap();
+    controller.live_note_off(60).unwrap();
+    run(&mut t, 4_800, 256);
+    controller.live_all_off().unwrap();
+    let (l, _) = run(&mut t, 4_800, 256);
+    assert!(l[2_400..].iter().all(|v| *v == 0.0));
+    // ペダルを離しても、消えた音は鳴り直さない
+    controller.live_pedal(false).unwrap();
+    let (l, _) = run(&mut t, 2_400, 256);
+    assert!(l.iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn 試聴の音量は試聴の音だけに掛かる() {
+    let (mut controller, mut t) = transport(SR).unwrap();
+    controller.set_live_gain(0.5).unwrap();
+    controller.live_note_on(69, 96).unwrap();
+    let (l, _) = run(&mut t, 4_800, 256);
+    assert!((peak(&l[240..]) - 0.125).abs() < 0.002);
+    assert!(controller.set_live_gain(f32::NAN).is_err());
+    assert!(controller.set_live_gain(-1.0).is_err());
+    assert!(controller.set_live_gain(5.0).is_err());
+
+    // 曲の音は変わらない
+    let (s, audio) = noise_song(1, 96_000);
+    let (mut controller, mut t) = setup(&s);
+    controller.set_live_gain(0.0).unwrap();
+    controller.play(&play_from(0.0)).unwrap();
+    let (l, _) = run(&mut t, 4_800, 256);
+    assert_eq!(&l[FADE..], &audio.left()[FADE..4_800]);
+}
+
 // ---- 位置の公開と、区切り方 ----
 
 #[test]

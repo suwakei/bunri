@@ -519,8 +519,10 @@ export function useProjectWiring(actions: ReturnType<typeof useProjectActions>):
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
             if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-            if (document.querySelector('[aria-modal="true"]')) return;
             const key = (e.key || '').toLowerCase();
+            // 窓が開いているあいだは受けない。ただし「弾く」画面 (data-allows-save) では、保存だけは受ける
+            const modal = document.querySelector('[aria-modal="true"]');
+            if (modal && !(modal.hasAttribute('data-allows-save') && (key === 's' || e.code === 'KeyS') && !e.shiftKey)) return;
             if (key === 's' || e.code === 'KeyS') {
                 e.preventDefault();
                 void latest.current.save(e.shiftKey);

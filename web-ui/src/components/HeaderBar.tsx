@@ -12,6 +12,7 @@ import { exportMidiFile, exportMixWav, wavExportBlocker } from '../lib/export-ac
 import { tip } from '../lib/tooltip';
 import { BUSY_REASON, blockedBy } from '../lib/notice';
 import { AssistantToggle } from './AssistantPanel';
+import { isPlayViewOpen, isPlayViewShortcut, openPlayView } from '../lib/play-mode';
 
 /**
  * 再生時間（秒）を `M:SS.d` 形式の文字列に変換する。
@@ -77,6 +78,17 @@ export default function HeaderBar() {
 
     // 再生・一時停止・停止は、ストアの入口を呼ぶ (アシスタントも同じ入口を使う。lib/store.tsx)
     const handlePlay = togglePlay;
+
+    // ⌘K / Ctrl+K で「弾く」画面を開く (ほかの窓が開いているあいだは開かない)
+    useEffect(() => {
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (!isPlayViewShortcut(e) || isPlayViewOpen() || isDialogOpen()) return;
+            e.preventDefault();
+            openPlayView();
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+    }, []);
 
     // Space キーで、再生と一時停止を切り替える (▶ のボタンと同じ)。
     // - 文字を打ち込む欄に居るとき、案内などの窓が開いているときは、切り替えない
@@ -233,6 +245,8 @@ export default function HeaderBar() {
                     className={metronomeEnabled ? 'active' : ''}
                     {...tip(metronomeEnabled ? 'クリック音を止めます' : '再生中、拍に合わせてクリック音を鳴らします')}>🔔</button>
                 <TimeDisplay />
+                <button id="btn-play-view" type="button" onClick={openPlayView} aria-keyshortcuts="Meta+K Control+K"
+                    {...tip('鍵盤を、電子キーボードのように弾く画面を開きます。MIDI 鍵盤・パソコンのキー・画面の鍵盤で弾け、録ったフレーズはトラックにできます', { key: `${mod}K` })}>弾く</button>
             </div>
             <div>
                 {/* 元に戻す・やり直す。何を戻すかを、マウスを載せたときの説明に出す */}

@@ -857,7 +857,7 @@ describe('練習画面の鍵盤の案内', () => {
             available: true, connected: true, devices: ['Keys'], mode: 'off', countIn: true,
             cursor: 0, stepLength: 4, latencyMs: 0, latencyAuto: true,
             setMode: vi.fn(), setCountIn: vi.fn(), setCursor: vi.fn(), setStepLength: vi.fn(), setLatencyMs: vi.fn(),
-            connect: vi.fn().mockResolvedValue(true), disconnect: vi.fn().mockResolvedValue(undefined), setPracticeHooks: vi.fn(),
+            connect: vi.fn().mockResolvedValue(true), disconnect: vi.fn().mockResolvedValue(undefined), setPracticeHooks: vi.fn(), setPlayHandler: vi.fn(),
         };
         const app = () => <DawProvider><ReadDaw /><PracticeProvider midi={midi}><PracticeControls /></PracticeProvider></DawProvider>;
         const { container, rerender } = render(app());

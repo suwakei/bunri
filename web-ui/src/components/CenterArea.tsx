@@ -11,6 +11,8 @@ import { cssVar } from '../lib/theme';
 import { hasPrimaryModifier, isDialogOpen, isTextEntry, isTypingTarget } from '../lib/keys';
 import { sameNotes } from '../lib/project-snapshot';
 import MidiInputBar from './MidiInputBar';
+import PlayView from './PlayView';
+import { usePlayViewOpen } from '../lib/play-mode';
 import { useMidiInput } from '../lib/useMidiInput';
 import GhostBar from './GhostBar';
 import VelocityBar from './VelocityBar';
@@ -2457,6 +2459,7 @@ export default function CenterArea() {
     const { practicePart } = useLearnActions();
     // MIDI 入力の仕組みは 1 つだけ持ち、ふだんの見出しと練習画面の「入力」の両方から使う
     const midi = useMidiInput();
+    const playOpen = usePlayViewOpen();
     // 中央エリアの外 (アシスタント) も同じ 1 つを使えるよう、いまの値をストアの ref に載せる
     useEffect(() => {
         midiRef.current = midi;
@@ -2725,6 +2728,8 @@ export default function CenterArea() {
             {practiceOpen && <PracticeSide />}
             {practiceOpen && <PracticeControls />}
             <PopupMenu request={menu} onClose={() => setMenu(null)} />
+            {/* 「弾く」画面。MIDI 入力の仕組みは、ここが持つ 1 つを使う */}
+            {playOpen && <PlayView midi={midi} />}
             {fadeTarget && <ClipFadeDialog target={fadeTarget} timelineRef={timelineRef} onClose={() => setFadeTarget(null)} />}
         </div>
         </PracticeProvider>

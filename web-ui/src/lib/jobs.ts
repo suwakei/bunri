@@ -54,10 +54,11 @@ export interface Job<T = unknown> {
  * - learn-parts: 同じ段の「パートに分ける」
  * - grid: グリッドの確認・補正（カルテの再計算）
  * - file-analyze: 「ファイル」タブの単音メロディの解析
+ * - play-instrument: 「弾く」画面の音色の準備
  * - tools-*: ツールの画面の各タブ
  */
 export type JobSlot =
-    | 'learn-song' | 'learn-parts' | 'grid' | 'file-analyze' | 'piano-instrument'
+    | 'learn-song' | 'learn-parts' | 'grid' | 'file-analyze' | 'piano-instrument' | 'play-instrument'
     | 'tools-separate' | 'tools-decompose';
 
 /** どこで始めたか分からないジョブ（覚え書きが無い）を出す場所。種類から決まるものだけ。 */

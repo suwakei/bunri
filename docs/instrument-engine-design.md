@@ -77,7 +77,8 @@ Tauri の command / event と engine をつなぐ部分は、アプリの crate 
 - **取り込んだ音声のクリップも Rust で鳴らす。** 楽器だけ Rust、クリップは Web Audio にすると、
   二つの時計がずれる。原曲と打ち込みを重ねて聞く bunri では致命的なので、まとめて移す
 - 録音 (`MediaRecorder`) と MIDI 入力 (`midi.rs`) は今の置き場のまま。MIDI 入力は Rust の中で
-  engine に直接渡せるようになるので、鍵盤の試聴の遅れが減る
+  engine に直接渡せるようになるので、鍵盤の試聴の遅れが減る (「弾く」画面を開いているあいだは、直接渡している。
+  desktop-architecture.md「MIDI キーボードの入力」)
 
 ### リアルタイム処理の約束ごと
 

@@ -250,6 +250,10 @@ enum Command {
         voice: DrumVoice,
         velocity: u8,
     },
+    /// サステインペダル (踏んでいるか)
+    LivePedal(bool),
+    /// 鍵盤の試聴の音量 (倍率)
+    LiveGain(f32),
 }
 
 /// 音声スレッドの外へ返して破棄する、大きな状態。
@@ -337,6 +341,12 @@ pub struct Transport {
     live_one_shot: bool,
     /// ドラムに向けて弾いた鍵盤の試聴 (打った瞬間の音)
     live_drums: DrumSynth,
+    /// サステインペダルを踏んでいるか
+    live_sustain: bool,
+    /// ペダルを踏んでいるあいだに離した鍵 (ペダルを離したときに止める)
+    live_sustained: [bool; 128],
+    /// 鍵盤の試聴の音量 (倍率。曲の音には掛けない)
+    live_gain: f32,
     song_left: Vec<f32>,
     song_right: Vec<f32>,
     mono: Vec<f32>,
@@ -395,6 +405,9 @@ pub fn transport(sample_rate: u32) -> Result<(Controller, Transport), TransportE
         live_sampler: None,
         live_one_shot: false,
         live_drums: DrumSynth::new(sample_rate, LIVE_DRUM_VOICES),
+        live_sustain: false,
+        live_sustained: [false; 128],
+        live_gain: 1.0,
         song_left: vec![0.0; SEGMENT],
         song_right: vec![0.0; SEGMENT],
         mono: vec![0.0; SEGMENT],
@@ -616,6 +629,22 @@ impl Controller {
         self.send(Command::LiveDrum { voice, velocity })
     }
 
+    /// 鍵盤の試聴: サステインペダルを踏む (`true`)・離す (`false`)。踏んでいるあいだに離した鍵は、
+    /// ペダルを離すまで鳴り続ける。曲の音には効かない。
+    pub fn live_pedal(&mut self, down: bool) -> Result<(), TransportError> {
+        self.send(Command::LivePedal(down))
+    }
+
+    /// 鍵盤の試聴の音量 (倍率。0 以上 4 以下)。曲の音には効かない。
+    pub fn set_live_gain(&mut self, gain: f32) -> Result<(), TransportError> {
+        if !gain.is_finite() || !(0.0..=4.0).contains(&gain) {
+            return Err(TransportError::Invalid(format!(
+                "試聴の音量 {gain} は使えない"
+            )));
+        }
+        self.send(Command::LiveGain(gain))
+    }
+
     /// 音声スレッドが送り返してきた古い engine とサンプラーを、ここ (呼んだスレッド) で捨てる。
     /// 捨てた数を返す。ときどき呼ぶ (呼ばなくても、次の [`Controller::set_song`] が捨てる)。
     pub fn collect_garbage(&mut self) -> usize {
@@ -796,6 +825,7 @@ impl Transport {
             Command::SetMetronome(enabled) => self.metronome = enabled,
             Command::SetLiveSampler { sampler, one_shot } => {
                 self.live_one_shot = one_shot;
+                self.live_sustained = [false; 128];
                 self.live.all_notes_off(0);
                 self.live_drums.all_sound_off();
                 if let Some(old) = std::mem::replace(&mut self.live_sampler, sampler) {
@@ -803,6 +833,8 @@ impl Transport {
                 }
             }
             Command::LiveNoteOn { pitch, velocity } => {
+                // ペダルで残していた同じ高さは、弾き直した音に置き換わる
+                self.live_sustained[usize::from(pitch & 0x7f)] = false;
                 if let Some(sampler) = self.live_sampler.as_mut() {
                     if !self.live_one_shot {
                         sampler.note_off(0, pitch);
@@ -814,21 +846,42 @@ impl Transport {
                 }
             }
             Command::LiveNoteOff { pitch } => {
-                if let Some(sampler) = self.live_sampler.as_mut() {
-                    if !self.live_one_shot {
-                        sampler.note_off(0, pitch);
-                    }
+                if self.live_sustain {
+                    self.live_sustained[usize::from(pitch & 0x7f)] = true;
                 } else {
-                    self.live.note_off(0, pitch);
+                    self.release_live(pitch);
                 }
             }
+            Command::LivePedal(down) => {
+                self.live_sustain = down;
+                if !down {
+                    for pitch in 0..128u8 {
+                        if std::mem::take(&mut self.live_sustained[usize::from(pitch)]) {
+                            self.release_live(pitch);
+                        }
+                    }
+                }
+            }
+            Command::LiveGain(gain) => self.live_gain = gain,
             Command::LiveAllOff => {
+                self.live_sustained = [false; 128];
                 self.live.all_notes_off(0);
                 if let Some(sampler) = self.live_sampler.as_mut() {
                     sampler.all_sound_off();
                 }
             }
             Command::LiveDrum { voice, velocity } => self.live_drums.trigger(0, voice, velocity),
+        }
+    }
+
+    /// 鍵盤の試聴の音を離す (ペダルを見ない)。
+    fn release_live(&mut self, pitch: u8) {
+        if let Some(sampler) = self.live_sampler.as_mut() {
+            if !self.live_one_shot {
+                sampler.note_off(0, pitch);
+            }
+        } else {
+            self.live.note_off(0, pitch);
         }
     }
 
@@ -944,13 +997,14 @@ impl Transport {
             // note_on は次の render で処理されるので、active_voices が 0 でも render を呼ぶ。
             let (l, r) = (&mut self.song_left[..len], &mut self.song_right[..len]);
             sampler.render(l, r);
+            let gain = self.live_gain;
             for ((out_l, out_r), (sample_l, sample_r)) in left
                 .iter_mut()
                 .zip(right.iter_mut())
                 .zip(l.iter().zip(r.iter()))
             {
-                *out_l += sample_l;
-                *out_r += sample_r;
+                *out_l += sample_l * gain;
+                *out_r += sample_r * gain;
             }
         }
         // 仮の音とドラムの試聴 (左右に同じ音)
@@ -958,9 +1012,10 @@ impl Transport {
             let mono = &mut self.mono[..len];
             self.live.render(mono);
             self.live_drums.render_add(mono);
+            let gain = self.live_gain;
             for ((l, r), m) in left.iter_mut().zip(right.iter_mut()).zip(mono.iter()) {
-                *l += m;
-                *r += m;
+                *l += m * gain;
+                *r += m * gain;
             }
         }
 

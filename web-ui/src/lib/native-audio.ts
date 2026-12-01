@@ -27,6 +27,8 @@
  */
 import { invokeDesktop, invokeDesktopRaw, isDesktop, listenDesktop } from './api';
 import { readStored } from './storage';
+import { readLatencyMode, type LatencyMode } from './play-mode';
+import type { VelocityCurve } from './velocity-curve';
 import { audioStartOf, fadeInOf, fadeOutOf, playLength } from './clip';
 import { DRUM_ROWS, type DrumVoice } from './drums';
 import type { LoopRange } from './loop';
@@ -61,6 +63,22 @@ const INTERRUPT_WINDOW_MS = 10_000;
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
 /** `audio_set_song` に渡す曲の内容。 */
+/** `audio_init` の結果。 */
+interface InitInfo {
+    sampleRate: number;
+    outputLatencySec: number;
+    /** 頼んだバッファの長さ（フレーム）。既定の長さで開いたときは null */
+    bufferFrames?: number | null;
+}
+
+/** MIDI 鍵盤を音のエンジンへ直接つなぐときの設定（`audio_live_thru`）。 */
+export interface LiveThruConfig {
+    /** 鳴らす楽器（台帳の ID。導入済みのもの）。null なら仮の音 */
+    instrumentId: string | null;
+    velocityCurve: VelocityCurve;
+    pedalInverted: boolean;
+}
+
 export interface SongPayload {
     /** テンポ（速度を掛けたあとの値） */
     bpm: number;
@@ -395,7 +413,7 @@ class NativeAudio {
     /** `localStorage` の抜け道の値（最初に 1 回だけ読む） */
     private override: string | null | undefined = undefined;
     private initPromise: Promise<void> | null = null;
-    private info: { sampleRate: number; outputLatencySec: number } | null = null;
+    private info: { sampleRate: number; outputLatencySec: number; bufferFrames: number | null } | null = null;
     private unlisten: (() => void) | null = null;
     /** 再生・停止・曲・ミックスの列 */
     private chain: Promise<void> = Promise.resolve();
@@ -451,8 +469,8 @@ class NativeAudio {
         if (!this.initPromise) {
             this.initPromise = (async () => {
                 this.unlisten = await listenDesktop<PositionEvent>(POSITION_EVENT, (e) => this.onPosition(e));
-                const info = await invokeDesktop<{ sampleRate: number; outputLatencySec: number }>('audio_init');
-                this.info = { sampleRate: Number(info?.sampleRate) || 0, outputLatencySec: Number(info?.outputLatencySec) || 0 };
+                // 音の遅れの設定（「弾く」画面）で選んだ長さのバッファで開く
+                this.readInfo(await invokeDesktop<InitInfo>('audio_init', { latency: readLatencyMode() }));
                 // 画面を読み込み直す前の再生や、押したままだった試聴が、Rust の側に残っていたら止める
                 // (Web Audio の音は画面と一緒に消えるが、Rust の音は消えない)
                 await invokeDesktop('audio_stop');
@@ -481,6 +499,36 @@ class NativeAudio {
             await Promise.all(before);
             if (before[0] === this.chain && before[1] === this.liveChain && before[2] === this.uploadChain) return;
         }
+    }
+
+    private readInfo(info: InitInfo | null | undefined): void {
+        const frames = Number(info?.bufferFrames);
+        this.info = {
+            sampleRate: Number(info?.sampleRate) || 0,
+            outputLatencySec: Number(info?.outputLatencySec) || 0,
+            bufferFrames: Number.isFinite(frames) && frames > 0 ? frames : null,
+        };
+    }
+
+    /**
+     * 音の遅れの設定を変える（出力を、その長さのバッファで開き直す。鳴っている曲は止まるので、再生していないときに呼ぶ）。
+     * 開き直したあとの遅れの見積もり（秒）を返す。Rust を使っていなければ null。
+     */
+    async setLatency(mode: LatencyMode): Promise<number | null> {
+        if (!this.enabled()) return null;
+        await this.whenReady();
+        if (!this.enabled()) return null;
+        await this.enqueue('chain', async () => {
+            this.readInfo(await invokeDesktop<InitInfo>('audio_init', { latency: mode }));
+            // 開き直した出力には、曲を渡し直す必要がある（Rust も渡し直すが、こちらの覚えも捨てる）
+            this.sentSong = null;
+        });
+        return this.outputLatencySec();
+    }
+
+    /** 頼んだバッファの長さ（フレーム）。分からなければ null。 */
+    bufferFrames(): number | null {
+        return this.info?.bufferFrames ?? null;
     }
 
     /** 音が耳に届くまでの遅れ（秒）。出力デバイスを開き終わっていなければ null。 */
@@ -891,6 +939,32 @@ class NativeAudio {
     /** 鍵盤の試聴の音をすべて止める。 */
     liveAllOff(): void {
         void this.enqueue('liveChain', () => invokeDesktop('audio_live_all_off'));
+    }
+
+    /** 鍵盤の試聴のサステインペダル（踏んでいるか）。 */
+    livePedal(down: boolean): void {
+        void this.enqueue('liveChain', () => invokeDesktop('audio_live_pedal', { down }));
+    }
+
+    /** 鍵盤の試聴の音量（倍率）。 */
+    liveGain(gain: number): void {
+        const value = Math.max(0, Math.min(4, Number.isFinite(gain) ? gain : 1));
+        void this.enqueue('liveChain', () => invokeDesktop('audio_live_gain', { gain: value }));
+    }
+
+    /**
+     * MIDI 鍵盤を、画面を通さずに音のエンジンへつなぐ（`config`）・切る（null）。つないでいるあいだ、鍵盤の音は
+     * Rust が MIDI のスレッドから直接鳴らす（画面は、自分では鳴らさない）。楽器を用意できなければ失敗する。
+     */
+    liveThru(config: LiveThruConfig | null): Promise<void> {
+        // 楽器が足りないなどの失敗は、呼んだ側に返す (Web Audio に切り替える失敗にはしない)
+        const run = this.liveChain.then(async () => {
+            if (this.failed) throw new Error('音のエンジンを使っていません');
+            await this.ready();
+            await invokeDesktop('audio_live_thru', { config });
+        });
+        this.liveChain = run.catch(() => {});
+        return run;
     }
 
     /** テスト用: 覚えていることを全部忘れる（失敗の記録、送った音声、渡した曲）。登録した関数は残す。 */

@@ -3276,10 +3276,19 @@ body:has(#health-banner) #notice-region {
 }
 
 /* 窓が広くないとき (幅 1400px まで) は、ヘッダの右のボタンの余白を詰めて、「アシスタント」のボタンのぶんの幅を空ける。
-   詰めないと、幅 1280px の窓で「使い方」が窓の外へ出て、画面全体が横にはみ出す */
+   詰めないと、幅 1280px の窓で「使い方」が窓の外へ出て、画面全体が横にはみ出す。
+   再生まわりのボタン (「弾く」を含む) の余白と間隔も詰める */
 @media (max-width: 1400px) {
     #header {
         padding: 0 12px;
+    }
+
+    #transport {
+        gap: 4px;
+    }
+
+    #transport button {
+        padding: 6px 8px;
     }
 
     #header > div:last-child button,
@@ -3935,3 +3944,183 @@ body:has(#health-banner) #notice-region {
 .music-library ul { list-style: none; margin-top: 8px; padding: 0; max-height: 190px; overflow-y: auto; }
 .music-library li + li { margin-top: 6px; }
 .music-library li .action-btn { width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+
+/* ---- 「弾く」画面（components/PlayView.tsx） ---- */
+.play-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    background: rgba(8, 8, 11, 0.86);
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    padding: 24px;
+}
+.play-view {
+    width: 100%;
+    max-width: 1200px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-light);
+    border-radius: 8px;
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow: auto;
+    outline: none;
+}
+.play-head {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+.play-head h2 {
+    margin: 0;
+    font-size: 18px;
+    color: var(--text);
+}
+.play-midi {
+    flex: 1;
+    font-size: 12px;
+    color: var(--text-mid);
+}
+.play-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+}
+.play-field {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    font-size: 12px;
+    color: var(--text-mid);
+}
+.play-field label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+.play-field input[type="search"] {
+    width: 160px;
+}
+.play-field select {
+    max-width: 260px;
+}
+.play-check input {
+    width: auto;
+}
+.play-note {
+    font-size: 12px;
+    color: var(--text-dim);
+}
+.play-error {
+    color: var(--error);
+    font-size: 12px;
+    margin: 0;
+}
+.play-record.on {
+    color: var(--danger);
+    border-color: var(--danger);
+}
+.play-display {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 12px;
+    min-height: 72px;
+    padding: 8px 16px;
+    background: var(--bg-deep);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+.play-sound {
+    font-size: 13px;
+    color: var(--text-mid);
+}
+.play-chord {
+    font-size: 36px;
+    font-weight: 600;
+    color: var(--accent);
+    min-width: 120px;
+    text-align: center;
+}
+.play-names {
+    font-size: 14px;
+    color: var(--text);
+    text-align: right;
+    white-space: pre;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.play-pc {
+    font-size: 12px;
+    color: var(--text-dim);
+}
+.play-keys {
+    position: relative;
+    display: flex;
+    height: 200px;
+    min-height: 160px;
+    user-select: none;
+    touch-action: none;
+}
+.play-key {
+    position: relative;
+    border-radius: 0 0 4px 4px;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    font-size: 10px;
+    text-transform: none;
+    letter-spacing: 0;
+    cursor: pointer;
+}
+.play-key.white {
+    flex: 1;
+    background: #e9e6df;
+    color: #3a3833;
+    border: 1px solid #8c8a84;
+    margin: 0;
+}
+.play-key.black {
+    position: absolute;
+    top: 0;
+    z-index: 1;
+    width: calc(100% / var(--white-count) * 0.6);
+    height: 62%;
+    background: #1c1b20;
+    color: #d8d4cc;
+    border: 1px solid #000;
+}
+.play-key.in-pc.white {
+    background: #f4eddc;
+}
+.play-key.in-pc.black {
+    background: #2c2a24;
+}
+.play-key.down.white,
+.play-key.down.black {
+    background: var(--accent);
+    color: #1a1610;
+}
+.play-pc-label {
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+.play-octave {
+    color: #77746d;
+    margin-bottom: 4px;
+}
+.play-drum {
+    writing-mode: vertical-rl;
+    font-size: 10px;
+    margin-bottom: auto;
+    margin-top: 6px;
+    max-height: 70%;
+    overflow: hidden;
+}

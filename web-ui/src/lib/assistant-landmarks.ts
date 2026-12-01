@@ -73,6 +73,10 @@ export const LANDMARKS: Record<string, Landmark> = {
         selector: '#tab-file', open: { leftTab: 'file' },
     },
     play: { label: '再生', where: '画面の上のヘッダに在る ▶ ボタン（Space キーでも再生できます）', selector: '#btn-play' },
+    play_view: {
+        label: '弾く', selector: '#btn-play-view',
+        where: '画面の上のヘッダに在る「弾く」ボタン（⌘K / Ctrl+K でも開けます）。電子キーボードのように弾く画面が開き、MIDI 鍵盤・パソコンのキー・画面の鍵盤で弾けます。録ったフレーズは新しいトラックになります',
+    },
     tempo: { label: 'BPM（テンポ）', where: '画面の上のヘッダに在る BPM の欄', selector: '#transport-bpm' },
     time_signature: { label: '拍子', where: '画面の上のヘッダに在る、拍子の欄', selector: '#transport-meter' },
     metronome: { label: 'メトロノーム', where: '画面の上のヘッダに在る 🔔 ボタン', selector: '#header button[aria-label="メトロノーム"]' },

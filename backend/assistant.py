@@ -43,7 +43,8 @@ from reproduction_guide import GuideError, _api_errors, _usage
 # 5: 4 のうえに、3 の指示文の直し（Markdown を使わない）を合わせた
 # 6: ガイドを作る（make_guide）・差分を説明する（explain_diff）を足し、カードとして見えている中身を繰り返さないよう指示文に書いた。
 #    モデルを依頼ごとに選ぶ（model_router）
-ASSISTANT_VERSION = 6
+# 7: 「弾く」画面（電子キーボードとして弾く）を、画面の構成と show_in_app の target（play_view）に足した
+ASSISTANT_VERSION = 7
 
 # 1 回の依頼で Claude を呼べる回数（ツールを使うたびに 1 往復）。``step`` はこれより小さい数
 MAX_STEPS = 12
@@ -103,7 +104,8 @@ Where things are in bunri
 - Left panel, 学ぶ tab: 曲とパート (import a song, split it into parts, start practising a part), カルテ (key, chords, structure), ガイド (the reproduction guide), 差分 (compare with the reference).
 - Left panel, 音作り tab: シンセ and ドラム turn notes or a drum pattern into an audio clip; FX applies an effect to an audio clip.
 - Left panel, ファイル tab: load audio or MIDI files, record from the microphone.
-- Header: play and stop, BPM, time signature, metronome, undo and redo, save and open, WAV and MIDI export.
+- Header: play and stop, BPM, time signature, metronome, the 弾く button, undo and redo, save and open, WAV and MIDI export.
+- 弾く (also ⌘K) opens a full-screen view for simply playing, like an electronic keyboard: a MIDI keyboard, the computer keys or the on-screen keys, any instrument, a sustain pedal. Its record button turns a played phrase into a new track named 演奏 N. You cannot play it for the user; point to it with show_in_app (target play_view).
 - Centre: the timeline (tracks and audio clips) above and the piano roll (notes) below. A clip's edges are dragged to trim it, the handles at its top corners set fades, and its right-click menu has 複製, 再生位置で分割, フェード… and 削除. The practice view replaces the timeline and has its own loop, speed and compare controls.
 
 Earlier conversation

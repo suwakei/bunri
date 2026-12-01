@@ -9,7 +9,8 @@ import { useDaw } from './store';
 import engine, { type LiveNoteHandle, type PianoNote } from './engine';
 import { secToStep } from './grid';
 import { describeError, isDesktop } from './api';
-import { MidiNoteRecorder, cursorLabel, parseMidiMessage, pickMidiSource, pitchToNote, type MidiSource, type RecordMode } from './midi-input';
+import { MidiNoteRecorder, cursorLabel, parseMidiMessage, parsePedal, pickMidiSource, pitchToNote, type MidiSource, type NoteEvent, type RecordMode } from './midi-input';
+import { readPedalInverted } from './play-mode';
 import { recordActivity } from './activity';
 import { dismissNotice, notify } from './notice';
 import { isSnapId, realtimeQuantum, stepCell, stepText } from './snap';
@@ -26,6 +27,17 @@ export interface MidiPracticeHooks {
      * 練習画面のリアルタイム録音は、重ねて録り、1 周ごとに記録を分ける
      */
     addNote: (note: PianoNote, mode: RecordMode) => boolean;
+}
+
+/**
+ * 「弾く」画面が、鍵盤のメッセージを受け取る口（`useMidiInput` の `setPlayHandler`）。
+ * 付けているあいだ、鍵盤の操作とペダルはここへだけ渡り、ふだんの鳴らし方・録り方（ステップ入力やリアルタイム録音）は動かない。
+ */
+export interface MidiPlayHandler {
+    /** 鍵盤を押した・離した（強さは、鍵盤が送ってきたまま） */
+    note: (event: NoteEvent) => void;
+    /** サステインペダル（踏んでいるか。向きの設定は通す前） */
+    pedal: (down: boolean) => void;
 }
 
 /** MIDI 入力の操作（`useMidiInput` が返す）。 */
@@ -48,6 +60,8 @@ export interface MidiInputController {
     disconnect: () => Promise<void>;
     /** 練習画面の口を付ける（null で外す） */
     setPracticeHooks: (hooks: MidiPracticeHooks | null) => void;
+    /** 「弾く」画面の口を付ける（null で外す） */
+    setPlayHandler: (handler: MidiPlayHandler | null) => void;
     /** リアルタイム録音の前に、1 小節ぶんのカウントを入れるか */
     countIn: boolean;
     setCountIn: (on: boolean) => void;
@@ -120,6 +134,7 @@ export function useMidiInput(): MidiInputController {
     const recorderRef = useRef<MidiNoteRecorder | null>(null);
     const liveNotesRef = useRef(new Map<number, LiveNoteHandle>());
     const hooksRef = useRef<MidiPracticeHooks | null>(null);
+    const playRef = useRef<MidiPlayHandler | null>(null);
     /** いま知らせてある「ノートを置けない理由」(同じ理由が続くあいだは、もう一度は知らせない) */
     const blockedHintRef = useRef<string | null>(null);
     const [countIn, setCountInState] = useState(() => readSetting(COUNT_IN_KEY) !== '0');
@@ -181,8 +196,21 @@ export function useMidiInput(): MidiInputController {
     }, [pianoRollRef]);
 
     const handleMessage = useCallback((bytes: ArrayLike<number>, receivedAt?: number) => {
+        const pedal = parsePedal(bytes);
+        if (pedal !== null) {
+            noteMidiMessage();
+            if (playRef.current) playRef.current.pedal(pedal);
+            // ふだんの MIDI 入力でも、ペダルは鳴っている音に効かせる (録るノートの長さには反映しない)
+            else engine.livePedal(pedal !== readPedalInverted());
+            return;
+        }
         const event = parseMidiMessage(bytes);
         if (!event) return;
+        if (playRef.current) {
+            noteMidiMessage();
+            playRef.current.note(event);
+            return;
+        }
         const recorder = getRecorder();
         noteMidiMessage();
         // 機器から届いた時刻が分かれば、ここで処理するまでの待ちも、遅れとして差し引く (長すぎる値は信用しない)
@@ -329,6 +357,13 @@ export function useMidiInput(): MidiInputController {
     }, [getRecorder]);
 
     const setPracticeHooks = useCallback((hooks: MidiPracticeHooks | null) => { hooksRef.current = hooks; }, []);
+    const setPlayHandler = useCallback((handler: MidiPlayHandler | null) => {
+        // 付け替えのときに、押したままの音を残さない
+        engine.liveAllNotesOff();
+        engine.livePedal(false);
+        liveNotesRef.current.clear();
+        playRef.current = handler;
+    }, []);
 
     const setCountIn = useCallback((on: boolean) => {
         setCountInState(on);
@@ -351,7 +386,7 @@ export function useMidiInput(): MidiInputController {
     useEffect(() => { getRecorder().setMode(mode); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
     return {
-        available, connected, devices, mode, setMode, stepLength, setStepLength, cursor, setCursor, connect, disconnect, setPracticeHooks,
+        available, connected, devices, mode, setMode, stepLength, setStepLength, cursor, setCursor, connect, disconnect, setPracticeHooks, setPlayHandler,
         countIn, setCountIn, latencyMs: manualLatency ?? autoLatency, latencyAuto: manualLatency === null, setLatencyMs,
     };
 }

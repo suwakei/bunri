@@ -100,6 +100,29 @@ export function drumEventsToNotes(events: readonly DrumEvent[]): PianoNote[] {
     return notes;
 }
 
+/**
+ * 自由に作ったトラックをドラムのトラックにするときの、パートの名前（`Track.part`）。パート分離のドラムと同じ名前。
+ * 「弾く」画面でドラムの音色で録ったトラックが使う（lib/play-take.ts）。
+ */
+export const DRUM_PART = 'drums';
+
+/**
+ * ドラムセットの音色（台帳の ID）。鍵盤の高さが General MIDI のドラムの並び（36 = キック、38 = スネア …）で
+ * 鳴り分かれる。「弾く」画面は、これを選んだときに鍵盤の上へドラムの名前を出し、録るとドラムのトラックにする。
+ * 台帳（backend/instrument_catalog.json）にドラムセットを足したら、ここにも足す。
+ */
+export const DRUM_KIT_INSTRUMENTS: ReadonlySet<string> = new Set(['drum-kit', 'drums.full-kit', 'game-drums']);
+
+/**
+ * General MIDI のドラムの並びで、鍵盤の上に出す名前（「弾く」画面）。`DRUM_ROWS` の 4 つの高さは、同じ名前にする。
+ */
+export const GM_DRUM_LABELS: Readonly<Record<number, string>> = {
+    35: 'キック 2', 36: 'キック', 37: 'リムショット', 38: 'スネア', 39: 'クラップ', 40: 'スネア 2',
+    41: 'タム（低）', 42: 'ハイハット・シンバル', 43: 'タム（低）2', 44: 'ハイハット（踏む）', 45: 'タム', 46: 'ハイハット（開く）',
+    47: 'タム（中）', 48: 'タム（高）', 49: 'クラッシュ', 50: 'タム（高）2', 51: 'ライド', 52: 'チャイナ',
+    53: 'ライドベル', 54: 'タンバリン', 55: 'スプラッシュ', 56: 'カウベル', 57: 'クラッシュ 2', 59: 'ライド 2',
+};
+
 /** ドラムのパートか（パートの名前で見る。`drums`、「その他」を分け直した `other_drums`）。 */
 export function isDrumPart(part: string | undefined | null): boolean {
     return !!part && part.includes('drum');

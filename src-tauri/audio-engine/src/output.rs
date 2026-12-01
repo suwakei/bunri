@@ -225,8 +225,17 @@ impl OutputDevice {
     where
         F: FnMut(&mut [f32], &mut [f32]) + Send + 'static,
     {
+        self.start_with_buffer(PREFERRED_BUFFER_FRAMES, render)
+    }
+
+    /// バッファの長さ `frames` (フレーム) を頼んで、ストリームを開く。デバイスが受け付けなければ、
+    /// デバイスの既定の長さで開く。短いほど弾いてから音が出るまでが短く、長いほど途切れにくい。
+    pub fn start_with_buffer<F>(self, frames: u32, render: F) -> Result<Output, OutputError>
+    where
+        F: FnMut(&mut [f32], &mut [f32]) + Send + 'static,
+    {
         let format = self.config.sample_format();
-        let buffer_size = self.pick_buffer_size(format);
+        let buffer_size = self.pick_buffer_size(format, frames);
         let config = StreamConfig {
             buffer_size,
             ..self.config.config()
@@ -284,22 +293,20 @@ impl OutputDevice {
         })
     }
 
-    /// 頼むバッファの長さを決める。[`PREFERRED_BUFFER_FRAMES`] を受け付けるデバイスならそれを、
+    /// 頼むバッファの長さを決める。`frames` を受け付けるデバイスならそれを、
     /// 受け付けなければデバイスの既定の長さを使う。
     ///
     /// 受け付けるかは、音を出さない仮のストリームを作って確かめる (範囲の中でも断られることが
     /// 在り、本番のストリームは `render` を渡してしまうと作り直せないため)。
-    fn pick_buffer_size(&self, format: SampleFormat) -> BufferSize {
+    fn pick_buffer_size(&self, format: SampleFormat, frames: u32) -> BufferSize {
         let in_range = match *self.config.buffer_size() {
-            SupportedBufferSize::Range { min, max } => {
-                (min..=max).contains(&PREFERRED_BUFFER_FRAMES)
-            }
+            SupportedBufferSize::Range { min, max } => (min..=max).contains(&frames),
             SupportedBufferSize::Unknown => false,
         };
         if !in_range {
             return BufferSize::Default;
         }
-        let fixed = BufferSize::Fixed(PREFERRED_BUFFER_FRAMES);
+        let fixed = BufferSize::Fixed(frames);
         let config = StreamConfig {
             buffer_size: fixed,
             ..self.config.config()

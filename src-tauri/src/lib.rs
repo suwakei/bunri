@@ -176,8 +176,10 @@ fn midi_start(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_duplicate(port, message, now);
-        // 先に画面へ渡す (音を鳴らす・ノートを置くほうを、記録より優先する)
+        // 先に鳴らし、画面へ渡す (音を鳴らす・ノートを置くほうを、記録より優先する)。
+        // 「弾く」画面を開いているあいだは、画面との往復を待たずにここで鳴らす (audio::AudioState::midi_thru)
         if !duplicate {
+            handle.state::<audio::AudioState>().midi_thru(message);
             let _ = handle.emit(midi::EVENT, message.to_vec());
         }
         let record = repeats
@@ -270,6 +272,9 @@ pub fn run() {
             audio::audio_set_metronome,
             audio::audio_live_note,
             audio::audio_live_all_off,
+            audio::audio_live_pedal,
+            audio::audio_live_gain,
+            audio::audio_live_thru,
             project::project_pick_save,
             project::project_pick_open,
             project::project_commit,

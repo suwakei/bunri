@@ -494,7 +494,7 @@
       "input_schema": {
         "type": "object",
         "properties": {
-          "target": { "type": "string", "enum": ["import_song", "separate_parts", "practice_part", "chart", "guide", "coach", "synth", "drum", "fx", "file_tab", "play", "tempo", "time_signature", "metronome", "undo", "save", "open_project", "project_menu", "export_wav", "export_midi", "tools_page", "help", "activity_log", "add_track", "timeline", "piano_roll", "midi_input", "practice_loop", "practice_speed", "practice_compare"] }
+          "target": { "type": "string", "enum": ["import_song", "separate_parts", "practice_part", "chart", "guide", "coach", "synth", "drum", "fx", "file_tab", "play", "play_view", "tempo", "time_signature", "metronome", "undo", "save", "open_project", "project_menu", "export_wav", "export_midi", "tools_page", "help", "activity_log", "add_track", "timeline", "piano_roll", "midi_input", "practice_loop", "practice_speed", "practice_compare"] }
         },
         "required": ["target"],
         "additionalProperties": false
