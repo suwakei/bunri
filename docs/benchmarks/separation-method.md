@@ -72,6 +72,43 @@ uv run --frozen python backend/separation_bench.py report \
 再評価コマンドはモデルを動かさず出力ハッシュを照合し、実行時の指紋を残したまま評価コードのハッシュを追記する。
 失敗した方式は消さずに表示する。モデル推論は通常のpytestでは実行しない。
 
+## ゲーム曲向けの試験曲（楽器ごとの正解つき）
+
+利用者の曲（生成AIで作った、和の楽器・ピアノ・弦が中心で残響の多いゲーム曲）には正解の音が無い。
+近い編成の曲を楽器の素材で作り、楽器ごとの正解で測る。作るのは `_bench_synthetic.py`。
+
+- 楽器の組は2つ。「和」は撥弦にVCSLのダン・チャイン（ベトナムの箏。琴と同じ仲間）、ピアノにSalamander、
+  弦にVSCO 2の合奏、低音にコントラバスのピチカート。「ハープ」は撥弦をハープにし、管（フルート）を足す。
+  素材はアプリで導入できるもので、ライセンスはCC0またはCC-BY（manifest の `sources` に残す）
+- 和音の進行は全楽器でそろえ、ピアノの右手を撥弦と同じ音域に置く（倍音が重なる、分けにくい条件）
+- 残響は、種を固定した合成のインパルス応答（帯域ごとに減衰を変え、左右で別の雑音）。長さは0 / 1.5 / 3秒の3段で、
+  全楽器に同じ形をかける。**正解は残響込みの楽器の音**。残響は楽器の音の一部として扱う
+- 30秒×6ケース、48 kHz。混ぜた音は保存した正解（float32）の和そのもので、ピークを −1 dBFS にそろえる
+- 音を鳴らすのは Rust の engine の例 `render_parts`（アプリの再生と同じ sfizz）。ノートの組み立てと残響は種で決まる。
+  sfizz の鳴らし方まで同じバイト列になるかは保証しないので、出来た音声のハッシュを manifest に残す
+
+```sh
+(cd src-tauri && cargo build --release -p bunri-audio --example render_parts)
+uv run --frozen python backend/_bench_synthetic.py --output-dir results/separation-bench/<日付>/synthetic \
+  --renderer src-tauri/target/release/examples/render_parts
+```
+
+ケースに `instruments`（楽器の名前の並び）があると、`evaluate_instruments` で測る。方式の出力の名前は問わない。
+出力を「正解の楽器の定数倍の和＋残り」に最小二乗で分け、楽器ごとに、その楽器をいちばん多く含んだ出力を
+「取り出した音」として次を残す。
+
+| 指標 | 意味 |
+|---|---|
+| 波形SDR | 取り出した音と正解の誤差。4パートの方式は「その他」と比べるので、ほかの楽器の分だけ低い |
+| 取り出せた割合 | その楽器のうち、取り出した音に入った割合。低いと、ほかの出力へ散っている（出てこない） |
+| 混入 | 取り出した音のうち、ほかの楽器の割合（混ざる） |
+| 崩れ | 取り出した音のうち、どの楽器の正解でも説明できない残りの割合 |
+| 高域 | 4 kHz より上だけで測った倍率と全帯域の倍率の差。負ならその楽器の高域が削れている（こもる） |
+
+倍率は曲全体で1つなので、区間ごとの混ざり方の違いは平均される。足し合わせて作った曲での値で、
+生成AIの曲（楽器ごとの音を足して作られていない）での分かれ方や、素材以外の音色での順位の証明にはしない。
+聴き比べと、利用者の曲での聴感と組にして判断する。
+
 ## 比較する実装
 
 | 実装 | 役割と条件 |
@@ -80,6 +117,12 @@ uv run --frozen python backend/separation_bench.py report \
 | `_bench_subroformer.py` | 知覚調整済み4パート。同じ重みのCPU FP32 / MPS FP16 autocast / Core ML FP16。2秒・4重オーバーラップ |
 | `_bench_roformer.py` | BS-RoFormer-SWの6パートをMLXで実行。13.35秒・50%重複。公開変換重みを全パラメータ照合。許諾unknownのため実験専用で配布対象外 |
 | `_bench_scnet_onnx.py` | 小型SCNet int8をJavaScript＋ONNX Runtime Node CPU4threadsで実行。SCNet XLやfloat32版と同じモデルとして扱わない |
+| `_modern_separate_runner.py` | アプリが使う SubRoformer / SCNet の実行そのもの。`--weights` にデータ置き場の `models/` の重みを渡す。外部の環境は要らない |
+| `separation_bench.py cascade` | 別の方式の4パートの「その他」だけを、6パート版で分け直す（アプリの `deep_separate` の再分離と同じ形）。分け直した音は `other_<パート>.wav`。二段目の時間だけを測り、一段目の時間は記録から足す |
+| `separation_bench.py ensemble` | 別の方式の4パートを、入力のレートで重みつき平均する。モデルは動かさない。時間は使った方式の合計 |
+
+二段・平均の方式は manifest の `depends_on` に使う方式を書き、コマンドの `{case_dir}` でその出力を指す。
+使う方式が失敗していれば失敗として記録し、使った出力が変わったら `--resume` でも再実行する。
 
 SubRoformerはCPU/MPS/Core MLで数値精度が異なるため、「言語だけ」の比較ではない。
 SCNetは公式JavaScript実装のSTFT・標準化・振幅復元・区間処理をそのまま用いる。
